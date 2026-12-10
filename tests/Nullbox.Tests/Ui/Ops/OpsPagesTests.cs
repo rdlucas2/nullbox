@@ -14,6 +14,7 @@ using Nullbox.Core.Options;
 using Nullbox.Core.Pipeline;
 using Nullbox.Core.Rules;
 using Nullbox.Jev;
+using Nullbox.Tests.Backlog;
 using Nullbox.Tests.Inbox;
 using Nullbox.Tests.Pipeline;
 using Nullbox.Web.Cleanup;
@@ -397,6 +398,7 @@ public sealed class CleanupPageTests : OpsPageTest
         Ctx.Services.AddTransient<ICleanupRunLog>(_ => Db.CleanupRuns());
         Ctx.Services.AddSingleton<IBackgroundJobClient>(_jobs);
         Ctx.Services.AddTransient<CleanupLauncher>();
+        Ctx.Services.AddBacklogServices(Db, Gmail, _jobs);
     }
 
     /// <summary>The run is re-read in the background, which can be slow when the whole suite runs.</summary>

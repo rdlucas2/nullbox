@@ -1,10 +1,12 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Nullbox.Core.Backlog;
 using Nullbox.Core.Cleanup;
 using Nullbox.Core.Pipeline;
 using Nullbox.Core.Rules;
 using Nullbox.Core.SavedRules;
+using Nullbox.Data.Backlog;
 using Nullbox.Data.Cleanup;
 using Nullbox.Data.Pipeline;
 using Nullbox.Data.Rules;
@@ -32,6 +34,7 @@ public static class DataServiceCollectionExtensions
         services.AddScoped<IPipelineSettingsStore>(sp => sp.GetRequiredService<EfDecisionLog>());
         services.AddScoped<ICleanupRunLog, EfCleanupRunLog>();
         services.AddScoped<ISavedRuleStore, EfSavedRuleStore>();
+        services.AddScoped<IBacklogRunStore, EfBacklogRunStore>();
         services.AddHostedService<DatabaseInitializer>();
         return services;
     }

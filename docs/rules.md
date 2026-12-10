@@ -240,5 +240,6 @@ The test box shows which rules a sample From, To and Subject would match, in ord
 |---|---|
 | A saved rule | The sender or recipient alone settles it (always block this sender, always label mail to this address), with each match in the audit log. |
 | A Jev rule set | Deciding needs judgement about what the mail says (promo or personal, worth reading or not). |
+| Run rules on existing mail | The rule sets should also judge mail that was already in the mailbox, the same way they judge new mail ([run rules on existing mail](../README.md#run-rules-on-existing-mail)). |
 | A cleanup file | A one-off or scheduled sweep of mail that is already in the mailbox, by Gmail search ([cleanup](../README.md#cleanup-rules)). |
 | A Gmail filter | Gmail should act the moment mail arrives, even when nullbox is down, and search syntax is enough ([filters](../README.md#filters-and-bulk-jobs)). |

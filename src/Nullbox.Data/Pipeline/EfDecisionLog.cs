@@ -103,6 +103,32 @@ public sealed class EfDecisionLog(NullboxDbContext db) : IDecisionLog, IPipeline
             rows = rows.Where(d => d.Outcome == outcome);
         }
 
+        if (query.Outcomes is { } outcomes)
+        {
+            var any = outcomes.ToList();
+            rows = rows.Where(d => any.Contains(d.Outcome));
+        }
+
+        if (query.MessageIds is { } messageIds)
+        {
+            var ids = messageIds.ToList();
+            rows = rows.Where(d => ids.Contains(d.MessageId));
+        }
+
+        if (query.Removed)
+        {
+            // Whole JSON array elements, so a review label such as "label:nullbox/review/x/archive-y" doesn't count.
+            rows = rows.Where(d => d.ActionsJson.Contains("\"archive\"") || d.ActionsJson.Contains("\"delete\""));
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.Text))
+        {
+            var pattern = $"%{EscapeLike(query.Text.Trim())}%";
+            rows = rows.Where(d =>
+                EF.Functions.Like(NullboxDbContext.JsonText(d.StateJson, "$.from"), pattern, LikeEscape)
+                || EF.Functions.Like(NullboxDbContext.JsonText(d.StateJson, "$.subject"), pattern, LikeEscape));
+        }
+
         if (query.MinConfidence is { } min)
         {
             rows = rows.Where(d => d.Confidence != null && d.Confidence >= min);
@@ -145,6 +171,20 @@ public sealed class EfDecisionLog(NullboxDbContext db) : IDecisionLog, IPipeline
             .Select(g => new { Outcome = g.Key, Count = g.Count() })
             .ToListAsync(cancellationToken);
         return counts.ToDictionary(c => c.Outcome, c => c.Count);
+    }
+
+    public async Task<int> CountJudgedAsync(string ruleSetKey, IReadOnlyCollection<string> messageIds, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(messageIds);
+        if (messageIds.Count == 0)
+        {
+            return 0;
+        }
+
+        var ids = messageIds.ToList();
+        return await db.Decisions.AsNoTracking()
+            .Where(d => d.RuleSetKey == ruleSetKey && d.Outcome != DecisionOutcome.Error && ids.Contains(d.MessageId))
+            .Select(d => d.MessageId).Distinct().CountAsync(cancellationToken);
     }
 
     public async Task<int> RecordFailureAsync(string messageId, string error, DateTimeOffset at, CancellationToken cancellationToken = default)
@@ -230,4 +270,12 @@ public sealed class EfDecisionLog(NullboxDbContext db) : IDecisionLog, IPipeline
     private static DateTimeOffset AsUtc(DateTime value) => new(DateTime.SpecifyKind(value, DateTimeKind.Utc));
 
     private static string Cut(string text) => text.Length <= MaxErrorLength ? text : text[..MaxErrorLength];
+
+    private const string LikeEscape = "\\";
+
+    /// <summary>Makes <c>%</c>, <c>_</c> and the escape character match only themselves in a LIKE pattern.</summary>
+    private static string EscapeLike(string text)
+        => text.Replace(LikeEscape, LikeEscape + LikeEscape, StringComparison.Ordinal)
+            .Replace("%", LikeEscape + "%", StringComparison.Ordinal)
+            .Replace("_", LikeEscape + "_", StringComparison.Ordinal);
 }

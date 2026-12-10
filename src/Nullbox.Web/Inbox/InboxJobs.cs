@@ -94,11 +94,17 @@ public sealed class ProcessMessageJob(
     }
 
     /// <summary>When to try again for failures that are about budget or credentials rather than the message.</summary>
-    public DateTimeOffset? DeferUntil(Exception ex) => ex switch
+    public DateTimeOffset? DeferUntil(Exception ex) => DeferUntil(ex, time.GetUtcNow(), options.Value.Pipeline.AuthRetryDelay);
+
+    /// <summary>
+    /// When to try again for failures that are about budget or credentials rather than the message: when the Jev
+    /// budget frees up, or <paramref name="authRetryDelay"/> after <paramref name="now"/> for a credential. Null otherwise.
+    /// </summary>
+    public static DateTimeOffset? DeferUntil(Exception ex, DateTimeOffset now, TimeSpan authRetryDelay) => ex switch
     {
         JevBudgetExceededException budget => budget.RetryAfter,
         GmailReauthorizationRequiredException or GmailNotConfiguredException or JevUnauthorizedException or JevNotConfiguredException
-            => time.GetUtcNow() + options.Value.Pipeline.AuthRetryDelay,
+            => now + authRetryDelay,
         _ => null,
     };
 

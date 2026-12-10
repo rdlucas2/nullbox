@@ -51,6 +51,7 @@ public sealed class UiShellTests(NullboxAppFactory factory)
     [InlineData("/saved-rules", "No saved rules yet")]
     [InlineData("/test", "Test")]
     [InlineData("/audit", "Audit")]
+    [InlineData("/archived", "Sender or subject")]
     [InlineData("/jobs", "Open the Hangfire dashboard")]
     [InlineData("/settings", "Gmail connection")]
     [InlineData("/cleanup", "Cleanup")]

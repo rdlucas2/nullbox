@@ -52,8 +52,7 @@ try
     });
 
     Console.WriteLine($"Opening a browser for Google consent ({string.Join(' ', requested)}).");
-    Console.WriteLine("If it does not open, copy the URL it prints into a browser on this machine.");
-    var credential = await new AuthorizationCodeInstalledApp(flow, new LocalServerCodeReceiver())
+    var credential = await new AuthorizationCodeInstalledApp(flow, new LoopbackCodeReceiver(Console.Out))
         .AuthorizeAsync("user", CancellationToken.None);
 
     var token = AuthorizedUserToken.FromResponse(credential.Token, client.ClientId, client.ClientSecret, requested);

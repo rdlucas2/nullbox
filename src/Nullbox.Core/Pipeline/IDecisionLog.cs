@@ -96,6 +96,24 @@ public sealed record DecisionQuery
 
     public DecisionOutcome? Outcome { get; init; }
 
+    /// <summary>Any of these outcomes; combines with <see cref="Outcome"/> like every other filter.</summary>
+    public IReadOnlyCollection<DecisionOutcome>? Outcomes { get; init; }
+
+    /// <summary>Only these messages.</summary>
+    public IReadOnlyCollection<string>? MessageIds { get; init; }
+
+    /// <summary>
+    /// Only records that took the message out of the inbox, or would have for a dry run: an <c>archive</c> or
+    /// <c>delete</c> action. A review label on its own (mail held back as protected) doesn't count.
+    /// </summary>
+    public bool Removed { get; init; }
+
+    /// <summary>
+    /// The sender or subject in the state sent to Jev contains this, ignoring case. Records whose rule set didn't
+    /// send them can't match.
+    /// </summary>
+    public string? Text { get; init; }
+
     /// <summary>Lowest <see cref="DecisionRecord.Confidence"/> to include (inclusive).</summary>
     public double? MinConfidence { get; init; }
 
@@ -138,6 +156,12 @@ public interface IDecisionLog
 
     /// <summary>Messages changed by <see cref="DecisionOutcome.Applied"/> records at or after <paramref name="since"/>.</summary>
     Task<int> CountAppliedSinceAsync(DateTimeOffset since, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// How many of <paramref name="messageIds"/> already have a verdict (any outcome but
+    /// <see cref="DecisionOutcome.Error"/>) from <paramref name="ruleSetKey"/>, e.g. <c>promo-cleanup@v2</c>.
+    /// </summary>
+    Task<int> CountJudgedAsync(string ruleSetKey, IReadOnlyCollection<string> messageIds, CancellationToken cancellationToken = default);
 
     /// <summary>How many records of each outcome were made at or after <paramref name="since"/> (for metrics).</summary>
     Task<IReadOnlyDictionary<DecisionOutcome, int>> CountByOutcomeSinceAsync(DateTimeOffset since, CancellationToken cancellationToken = default);

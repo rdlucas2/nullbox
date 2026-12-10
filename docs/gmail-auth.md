@@ -41,7 +41,9 @@ dotnet run --project tools/Nullbox.Auth -- --scopes full      # https://mail.goo
 ```
 
 It opens Google's consent page and listens on a `http://localhost:<port>` loopback redirect, like google-auth's
-`run_local_server`. Copy the resulting file to the server's `data/google/`, or upload it at `/settings/gmail`.
+`run_local_server`. Where it can't open a browser (WSL without `wslu`, SSH, a container), it prints the consent URL and
+keeps waiting: open the URL in any browser that reaches this machine's localhost (on WSL, a Windows browser does) and
+approve. Copy the resulting file to the server's `data/google/`, or upload it at `/settings/gmail`.
 Options: `--credentials PATH`, `--out PATH`, `--scopes modify,readonly,full,settings` (or full scope URLs).
 
 ## Uploading or replacing a token
