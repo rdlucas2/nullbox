@@ -15,9 +15,12 @@
 
 <MudText Typo="Typo.h4" Tag="@("h1")" Class="mb-2">Cleanup & filters</MudText>
 <MudText Typo="Typo.body2" Class="mb-3">
-    Cleanup files (emailBlaster's format, in the data directory's cleanup folder) mark matching mail read and archive it.
-    Dry-run a file to see how much it matches and from whom, then apply it.
+    Tidy mail that is already in the mailbox: put it through your rule sets, or use cleanup files (emailBlaster's
+    format, in the data directory's cleanup folder), which mark mail read and archive it by Gmail search. Dry-run a file
+    to see how much it matches and from whom, then apply it.
 </MudText>
+
+<BacklogPanel PollInterval="PollInterval" />
 
 @if (_message is not null)
 {

@@ -162,6 +162,72 @@ public sealed class AuditLogTests : IAsyncLifetime
         Assert.Equal(["c"], await Ids(new DecisionQuery { RuleSet = "promo-cleanup", Mode = RuleSetMode.Live, Action = "mark_read" }));
     }
 
+    private async Task RecordAsync(string id, DecisionOutcome outcome, string? stateJson, params string[] actions)
+        => await _db.Log().RecordAsync(new DecisionRecord(
+            id, "promo-cleanup@v1", RuleSetMode.Live, outcome, [], actions, [], "jev-fake", "{}", _db.Time.GetUtcNow())
+        {
+            StateJson = stateJson,
+        });
+
+    [Fact]
+    public async Task Removed_keeps_records_that_archive_or_delete_but_not_ones_that_only_add_a_review_label()
+    {
+        await RecordAsync("archived", DecisionOutcome.Applied, null, "label:nullbox/review/promo-cleanup/archive-confident-promos", "archive");
+        await RecordAsync("deleted", DecisionOutcome.Applied, null, "delete");
+        await RecordAsync("protected", DecisionOutcome.Applied, null, "label:nullbox/review/promo-cleanup/archive-confident-promos");
+        await RecordAsync("labelled", DecisionOutcome.Applied, null, "label:archive", "mark_read");
+
+        Assert.Equal(["deleted", "archived"], await Ids(new DecisionQuery { Removed = true }));
+    }
+
+    [Fact]
+    public async Task CountJudged_counts_messages_with_a_verdict_from_that_version_only()
+    {
+        var log = _db.Log();
+        var at = _db.Time.GetUtcNow();
+        DecisionRecord Make(string id, string key, DecisionOutcome outcome) => new(id, key, RuleSetMode.DryRun, outcome, [], [], [], "jev", "{}", at);
+        await log.RecordAsync(Make("m1", "p@v1", DecisionOutcome.DryRun));
+        await log.RecordAsync(Make("m1", "p@v1", DecisionOutcome.Applied)); // same message twice counts once
+        await log.RecordAsync(Make("m2", "p@v1", DecisionOutcome.Error));   // an error is not a verdict
+        await log.RecordAsync(Make("m3", "p@v2", DecisionOutcome.DryRun));  // another version
+        await log.RecordAsync(Make("m5", "p@v1", DecisionOutcome.DryRun));  // not asked about
+
+        Assert.Equal(1, await _db.Log().CountJudgedAsync("p@v1", ["m1", "m2", "m3", "m4"]));
+        Assert.Equal(0, await _db.Log().CountJudgedAsync("p@v1", []));
+    }
+
+    [Fact]
+    public async Task Outcomes_keeps_records_with_any_of_the_listed_outcomes()
+    {
+        await SeedAsync();
+
+        Assert.Equal(["e", "c"], await Ids(new DecisionQuery { Outcomes = [DecisionOutcome.Applied, DecisionOutcome.CapReached] }));
+    }
+
+    [Fact]
+    public async Task MessageIds_keeps_records_for_those_messages()
+    {
+        await SeedAsync();
+
+        Assert.Equal(["d", "b"], await Ids(new DecisionQuery { MessageIds = ["b", "d", "zzz"] }));
+    }
+
+    [Fact]
+    public async Task Text_matches_the_sender_or_subject_ignoring_case_and_nothing_else()
+    {
+        await RecordAsync("teacher", DecisionOutcome.NoChange, """{"from":"\"Kacsur, Mackenzie L\" <kacsurml@svsd.net>","subject":"Fw: Upcoming evaluation","body":"zebra"}""");
+        await RecordAsync("promo", DecisionOutcome.Applied, """{"from":"Vrbo <mail@eg.vrbo.com>","subject":"Kacsur family deals: 55% off","snippet":"giraffe"}""", "archive");
+        await RecordAsync("no-state", DecisionOutcome.Applied, null, "archive");
+
+        Assert.Equal(["promo", "teacher"], await Ids(new DecisionQuery { Text = "KACSUR" }));
+        Assert.Equal(["promo"], await Ids(new DecisionQuery { Text = "eg.vrbo" }));
+        Assert.Equal(["teacher"], await Ids(new DecisionQuery { Text = "evaluation" }));
+        Assert.Empty(await Ids(new DecisionQuery { Text = "zebra" }));   // body
+        Assert.Empty(await Ids(new DecisionQuery { Text = "giraffe" })); // snippet
+        Assert.Equal(["promo"], await Ids(new DecisionQuery { Text = "%" })); // a literal percent sign, not a wildcard
+        Assert.Empty(await Ids(new DecisionQuery { Text = "Kacsur_" }));      // a literal underscore, not any one character
+    }
+
     [Fact]
     public async Task Queries_page_newest_first_with_a_cursor()
     {

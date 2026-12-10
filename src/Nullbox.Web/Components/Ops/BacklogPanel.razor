@@ -1,0 +1,264 @@
+@* Runs every active rule set over mail already in the mailbox (a Gmail search), paced under the hourly cap. *@
+@using System.Globalization
+@using Nullbox.Core.Backlog
+@using Nullbox.Core.Rules
+@using Nullbox.Web.Backlog
+@implements IDisposable
+@inject IBacklogRunStore Runs
+@inject BacklogPlanner Planner
+@inject BacklogLauncher Launcher
+@inject IServiceScopeFactory Scopes
+
+<MudPaper Outlined="true" Class="pa-3 mb-4" data-testid="backlog-panel">
+    <MudText Typo="Typo.h6" Tag="@("h2")">Run rules on existing mail</MudText>
+    <MudText Typo="Typo.body2" Class="mb-3">
+        New mail goes through your rule sets as it arrives. This puts mail that was already there through them too, the
+        same way: live rule sets change it, dry-run ones only record what they would do. It works in small batches and
+        waits rather than go over the hourly cap. To preview, run it with the rule set on dry run and look at Archived
+        with "Include dry runs", then switch the rule set to live and run it again.
+    </MudText>
+
+    @if (_error is not null)
+    {
+        <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2" ShowCloseIcon="true" CloseIconClicked="@(() => _error = null)" data-testid="backlog-error">@_error</MudAlert>
+    }
+
+    @if (_run is { } run)
+    {
+        <div class="mb-3" data-testid="backlog-run">
+            <MudText Typo="Typo.body1">
+                @(run.IsActive ? "Running over" : "Last run over") <code>@run.Query</code>:
+                processed @run.Processed of @run.Total@(run.Failed > 0 ? $" ({run.Failed} failed)" : string.Empty).
+            </MudText>
+            @if (run.IsActive)
+            {
+                <MudProgressLinear Color="Color.Primary" Value="@Percent(run)" Class="my-2" />
+            }
+            @* A div, not MudText: MudText is a <p>, and the chip is a <div>, which can't sit inside one. *@
+            <div class="mud-typography-body2" data-testid="backlog-status">
+                <MudChip T="string" Size="Size.Small" Color="@StatusColor(run.Status)">@run.Status</MudChip>
+                @run.Note
+                @if (run.FinishedUtc is { } finished)
+                {
+                    <span> Finished @finished.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) UTC.</span>
+                }
+            </div>
+            <MudStack Row="true" Class="mt-2" AlignItems="AlignItems.Center">
+                @if (run.IsActive)
+                {
+                    <MudButton Variant="Variant.Outlined" Color="Color.Warning" OnClick="CancelAsync" Disabled="_busy" data-testid="backlog-cancel">Cancel</MudButton>
+                }
+                <MudLink Href="/archived">See what was archived</MudLink>
+            </MudStack>
+        </div>
+    }
+
+    @if (_run is not { IsActive: true })
+    {
+        <div class="d-flex flex-wrap gap-3 align-end">
+            <label class="mud-typography-body2">Gmail search
+                <input class="d-block" value="@_query" @onchange="@(e => SetQuery((string?)e.Value))" placeholder="@BacklogPlanner.DefaultQuery" style="width: 18rem" data-testid="backlog-query" />
+            </label>
+            <MudButton Variant="Variant.Outlined" OnClick="CheckAsync" Disabled="_busy" data-testid="backlog-check">Check</MudButton>
+        </div>
+
+        @if (_check is { } check)
+        {
+            <div class="mt-3" data-testid="backlog-check-result">
+                @if (check.TooMany)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" data-testid="backlog-too-many">
+                        More than @Planner.MaxMessages messages match <code>@check.Query</code>; narrow the search.
+                    </MudAlert>
+                }
+                else if (check.Matched == 0)
+                {
+                    <MudAlert Severity="Severity.Info" Dense="true" data-testid="backlog-none">No messages match <code>@check.Query</code>.</MudAlert>
+                }
+                else
+                {
+                    <MudText Typo="Typo.body2">@check.Matched messages match <code>@check.Query</code>. About @check.JevCalls Jev call(s) left to make.</MudText>
+                    @if (check.RuleSets.Count == 0)
+                    {
+                        <MudText Typo="Typo.body2">No rule set is active, so only saved rules would run.</MudText>
+                    }
+                    <ul class="mud-typography-body2">
+                        @foreach (var ruleSet in check.RuleSets)
+                        {
+                            <li>
+                                <b>@ruleSet.Name</b> (@ruleSet.Key):
+                                @(ruleSet.Mode == RuleSetMode.Live ? "live: will change mail" : "dry run: only records")
+                                · already judged @ruleSet.AlreadyJudged
+                            </li>
+                        }
+                    </ul>
+                    @if (_confirm)
+                    {
+                        <ConfirmBar TestId="confirm-backlog" ConfirmLabel="Start" Busy="_busy" OnConfirm="StartAsync" OnCancel="@(() => _confirm = false)">
+                            Run every active rule set over these @check.Matched messages?
+                            @if (LiveNames(check) is { Count: > 0 } live)
+                            {
+                                <span> @string.Join(", ", live) @(live.Count == 1 ? "is" : "are") live and will change mail; dry-run rule sets only record.</span>
+                            }
+                            else
+                            {
+                                <span> No rule set is live, so this only records what would happen.</span>
+                            }
+                        </ConfirmBar>
+                    }
+                    else
+                    {
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => _confirm = true)" Disabled="_busy" data-testid="backlog-start">Start</MudButton>
+                    }
+                }
+            </div>
+        }
+    }
+</MudPaper>
+
+@code {
+    /// <summary>How often an active run is re-read; tests shorten it.</summary>
+    [Parameter]
+    public TimeSpan PollInterval { get; set; } = TimeSpan.FromSeconds(2);
+
+    private readonly CancellationTokenSource _disposed = new();
+    private string _query = BacklogPlanner.DefaultQuery;
+    private BacklogCheck? _check;
+    private BacklogRun? _run;
+    private bool _confirm;
+    private bool _busy;
+    private bool _watching;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _run = await Runs.GetActiveAsync() ?? (await Runs.ListAsync(1)).FirstOrDefault();
+        if (_run is { IsActive: true })
+        {
+            _ = WatchAsync();
+        }
+    }
+
+    private void SetQuery(string? value)
+    {
+        _query = value ?? string.Empty;
+        _check = null;
+        _confirm = false;
+    }
+
+    private async Task CheckAsync()
+    {
+        _busy = true;
+        _error = null;
+        _confirm = false;
+        try
+        {
+            _check = await Planner.CheckAsync(_query, _disposed.Token);
+            _query = _check.Query;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _error = $"Couldn't search Gmail: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task StartAsync()
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            _run = await Launcher.StartAsync(_query, _disposed.Token);
+            _check = null;
+            _ = WatchAsync();
+        }
+        catch (InvalidOperationException ex)
+        {
+            // Another run started meanwhile, or the search changed since the check.
+            _error = ex.Message;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Gmail or the database failing must not take the page down with it.
+            _error = $"Couldn't start the run: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+            _confirm = false;
+        }
+    }
+
+    private async Task CancelAsync()
+    {
+        if (_run is not { } run)
+        {
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            await Runs.CancelAsync(run.Id, _disposed.Token);
+            _run = await Runs.GetAsync(run.Id, _disposed.Token);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    /// <summary>Re-reads the run until it stops being active or the panel goes away.</summary>
+    private async Task WatchAsync()
+    {
+        if (_watching)
+        {
+            return;
+        }
+
+        _watching = true;
+        try
+        {
+            while (!_disposed.IsCancellationRequested && _run is { IsActive: true } run)
+            {
+                await Task.Delay(PollInterval, _disposed.Token);
+
+                // Its own scope: the panel's store may be busy with a click meanwhile.
+                await using var scope = Scopes.CreateAsyncScope();
+                var latest = await scope.ServiceProvider.GetRequiredService<IBacklogRunStore>().GetAsync(run.Id, _disposed.Token);
+                if (latest is not null && latest != _run)
+                {
+                    _run = latest;
+                    await InvokeAsync(StateHasChanged);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _watching = false;
+        }
+    }
+
+    private static List<string> LiveNames(BacklogCheck check)
+        => [.. check.RuleSets.Where(r => r.Mode == RuleSetMode.Live).Select(r => r.Name)];
+
+    private static double Percent(BacklogRun run) => run.Total == 0 ? 100 : 100.0 * run.Processed / run.Total;
+
+    private static Color StatusColor(BacklogRunStatus status) => status switch
+    {
+        BacklogRunStatus.Running => Color.Primary,
+        BacklogRunStatus.Waiting or BacklogRunStatus.Paused => Color.Warning,
+        BacklogRunStatus.Completed => Color.Success,
+        BacklogRunStatus.Failed => Color.Error,
+        _ => Color.Default,
+    };
+
+    public void Dispose() => _disposed.Cancel();
+}

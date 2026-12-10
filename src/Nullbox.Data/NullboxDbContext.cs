@@ -23,8 +23,19 @@ public sealed class NullboxDbContext(DbContextOptions<NullboxDbContext> options)
 
     public DbSet<SavedRuleRow> SavedRules => Set<SavedRuleRow>();
 
+    public DbSet<BacklogRunRow> BacklogRuns => Set<BacklogRunRow>();
+
+    /// <summary>
+    /// SQLite's <c>json_extract</c>: the value at <paramref name="path"/> (e.g. <c>$.from</c>) in a JSON column. Only
+    /// for use inside queries.
+    /// </summary>
+    public static string? JsonText(string? json, string path)
+        => throw new NotSupportedException($"{nameof(JsonText)} only runs inside a database query.");
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.HasDbFunction(typeof(NullboxDbContext).GetMethod(nameof(JsonText))!).HasName("json_extract").IsBuiltIn();
+
         modelBuilder.Entity<RuleSetRow>(e =>
         {
             e.ToTable("rule_sets");
@@ -89,6 +100,17 @@ public sealed class NullboxDbContext(DbContextOptions<NullboxDbContext> options)
             e.Property(r => r.RulesJson).IsRequired();
             e.Property(r => r.Error).HasMaxLength(2000);
             e.HasIndex(r => r.CreatedUtc);
+        });
+
+        modelBuilder.Entity<BacklogRunRow>(e =>
+        {
+            e.ToTable("backlog_runs");
+            e.HasKey(r => r.Id);
+            e.Property(r => r.Query).HasMaxLength(1000).IsRequired();
+            e.Property(r => r.Status).HasConversion<string>().HasMaxLength(16);
+            e.Property(r => r.MessageIdsJson).IsRequired();
+            e.Property(r => r.Note).HasMaxLength(500);
+            e.HasIndex(r => r.Status);
         });
 
         modelBuilder.Entity<SavedRuleRow>(e =>
@@ -231,6 +253,35 @@ public sealed class DesignTimeFactory : IDesignTimeDbContextFactory<NullboxDbCon
 {
     public NullboxDbContext CreateDbContext(string[] args)
         => new(new DbContextOptionsBuilder<NullboxDbContext>().UseSqlite("Data Source=design-time.db").Options);
+}
+
+/// <summary>One run over existing mail (see <see cref="Nullbox.Core.Backlog.BacklogRun"/>); its message ids are JSON, oldest first.</summary>
+public sealed class BacklogRunRow
+{
+    public long Id { get; set; }
+
+    public required string Query { get; set; }
+
+    public Nullbox.Core.Backlog.BacklogRunStatus Status { get; set; }
+
+    public required string MessageIdsJson { get; set; }
+
+    /// <summary>Index of the next message to handle.</summary>
+    public int Cursor { get; set; }
+
+    public int Total { get; set; }
+
+    public int Processed { get; set; }
+
+    public int Failed { get; set; }
+
+    public string? Note { get; set; }
+
+    public DateTime CreatedUtc { get; set; }
+
+    public DateTime UpdatedUtc { get; set; }
+
+    public DateTime? FinishedUtc { get; set; }
 }
 
 /// <summary>One cleanup run (see <see cref="Nullbox.Core.Cleanup.CleanupRun"/>); per-rule results are JSON.</summary>

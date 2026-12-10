@@ -48,6 +48,8 @@ public sealed class PipelineDb : IAsyncLifetime
 
     public Nullbox.Data.Cleanup.EfCleanupRunLog CleanupRuns() => new(Context(), Time);
 
+    public Nullbox.Data.Backlog.EfBacklogRunStore Backlogs() => new(Context(), Time);
+
     /// <summary>Saves and activates <paramref name="document"/>.</summary>
     public async Task<RuleSetVersion> ActivateAsync(RuleSetDocument document)
     {

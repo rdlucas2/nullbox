@@ -1,0 +1,95 @@
+@* Undo for one decision in a list: a button, an "are you sure?" bar, then what was done. Shows nothing for a
+   decision that changed nothing in Gmail (a dry run, for one). *@
+@using System.Globalization
+@using Nullbox.Core.Gmail
+@using Nullbox.Core.Pipeline
+@inject IDecisionLog Log
+@inject IServiceProvider Services
+@inject ILogger<UndoControl> Logger
+
+@if (_done is not null)
+{
+    <MudText Typo="Typo.caption" Class="d-block" data-testid="@($"undo-done-{Record.Id}")">Put back: @string.Join(", ", _done).</MudText>
+}
+else if (PreviousUndo is { } previous)
+{
+    <MudText Typo="Typo.caption" Class="d-block" data-testid="@($"undone-{Record.Id}")">
+        Put back @previous.At.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) UTC.
+    </MudText>
+}
+else if (_plan.CanUndo)
+{
+    @if (_confirm)
+    {
+        <ConfirmBar TestId="@($"confirm-undo-{Record.Id}")" ConfirmLabel="Undo in Gmail" Busy="_busy" OnConfirm="UndoAsync" OnCancel="@(() => _confirm = false)">
+            This changes the message in Gmail:
+            <ul>@foreach (var step in _plan.Steps) { <li>@step</li> }</ul>
+        </ConfirmBar>
+    }
+    else
+    {
+        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning" StartIcon="@Icons.Material.Filled.Undo" OnClick="@(() => _confirm = true)" data-testid="@($"undo-{Record.Id}")">Undo</MudButton>
+    }
+}
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Dense="true" Class="mt-1">@_error</MudAlert>
+}
+
+@code {
+    private UndoPlan _plan = null!;
+    private bool _confirm;
+    private bool _busy;
+    private IReadOnlyList<string>? _done;
+    private string? _error;
+
+    [Parameter, EditorRequired]
+    public DecisionRecord Record { get; set; } = null!;
+
+    /// <summary>The <see cref="DecisionOutcome.Undone"/> record of an earlier undo of <see cref="Record"/>, if any.</summary>
+    [Parameter]
+    public DecisionRecord? PreviousUndo { get; set; }
+
+    private long? _recordId;
+
+    protected override void OnParametersSet()
+    {
+        // Rows are keyed by record, but if this control is ever handed a different record, nothing of the last one's
+        // undo (an open confirmation, a "put back") may carry over to it.
+        if (_recordId != Record.Id)
+        {
+            (_recordId, _confirm, _done, _error) = (Record.Id, false, null, null);
+        }
+
+        _plan = DecisionUndo.Plan(Record);
+    }
+
+    private async Task UndoAsync()
+    {
+        if (Services.GetService<IGmailService>() is not { } gmail)
+        {
+            _error = "Gmail isn't set up in this app, so nothing can be undone.";
+            _confirm = false;
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            var steps = await DecisionUndo.ApplyAsync(gmail, Record, _plan);
+            _done = steps;
+            await Log.RecordAsync(DecisionUndo.UndoneRecord(Record, steps, (Services.GetService<TimeProvider>() ?? TimeProvider.System).GetUtcNow()));
+            Logger.LogInformation("Undid decision {Id} ({RuleSet}) on message {MessageId}", Record.Id, Record.RuleSetKey, Record.MessageId);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _error = $"Undo failed: {ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+            _confirm = false;
+        }
+    }
+}

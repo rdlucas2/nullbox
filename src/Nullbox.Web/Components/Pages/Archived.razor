@@ -1,0 +1,286 @@
+@page "/archived"
+@using System.Globalization
+@using Microsoft.Extensions.Options
+@using Nullbox.Core.Options
+@using Nullbox.Core.Pipeline
+@inject IDecisionLog Log
+@inject IOptions<NullboxOptions> Options
+
+<PageTitle>Archived · nullbox</PageTitle>
+
+<MudText Typo="Typo.h4" Tag="@("h1")" Class="mb-2">Archived</MudText>
+<MudText Typo="Typo.body2" Class="mb-3">
+    Mail nullbox took out of the inbox, newest first, with the rule that did it and Jev's answers. Open a message in
+    Gmail to check it, or undo to put it back. Search looks through every message nullbox has seen, archived or not.
+    Times are UTC.
+</MudText>
+
+<MudPaper Outlined="true" Class="pa-3 mb-3">
+    <form class="d-flex flex-wrap gap-3 align-end" @onsubmit="SearchAsync">
+        <label class="mud-typography-body2">Sender or subject
+            <input class="d-block" value="@_text" @onchange="@(e => _text = (string?)e.Value)" placeholder="name, address or subject words" style="width: 18rem" data-testid="archived-search" />
+        </label>
+        <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary" data-testid="archived-search-go">Search</MudButton>
+        @if (_found is not null)
+        {
+            <MudButton Variant="Variant.Text" OnClick="ClearAsync" data-testid="archived-search-clear">Back to the archived list</MudButton>
+        }
+        else
+        {
+            <label class="mud-typography-body2">
+                <input type="checkbox" checked="@_includeDryRuns" @onchange="ToggleDryRunsAsync" data-testid="include-dry-runs" />
+                Include dry runs (what a trial rule set would have archived)
+            </label>
+        }
+    </form>
+</MudPaper>
+
+@if (_found is not null)
+{
+    @if (_found.Count == 0)
+    {
+        <MudAlert Severity="Severity.Info" data-testid="found-empty">
+            nullbox hasn't seen any mail with “@_searched” in the sender or subject@(RetentionNote).
+            If someone sent it, it never reached your inbox: look in Spam, or for a Gmail filter that skips the inbox.
+        </MudAlert>
+    }
+    else
+    {
+        <MudSimpleTable Dense="true" Outlined="true">
+            <tbody>
+                @foreach (var message in _found)
+                {
+                    var (from, subject) = Headers(message.Records);
+                    var removed = message.Records.FirstOrDefault(r => r.Outcome == DecisionOutcome.Applied && Removal(r) is not null);
+                    var held = message.Records.FirstOrDefault(r => r.Outcome != DecisionOutcome.Applied && Removal(r) is not null);
+                    <tr @key="message.MessageId" data-testid="@($"found-{message.MessageId}")">
+                        <td style="white-space: nowrap">@Stamp(message.Records[0].At)</td>
+                        <td>
+                            <div><b title="@from">@(DecisionSummary.SenderName(from) ?? "(sender not recorded)")</b> · @(subject ?? "(subject not recorded)")</div>
+                            <div class="mud-typography-caption">
+                                @if (removed is not null)
+                                {
+                                    @($"{Removal(removed)} by {Rule(removed)}")
+                                }
+                                else if (held is not null)
+                                {
+                                    @($"Left in inbox: {HeldBack(held)} ({Rule(held)})")
+                                }
+                                else
+                                {
+                                    @LeftInInbox(message.Records)
+                                }
+                            </div>
+                        </td>
+                        <td style="white-space: nowrap">
+                            <MudLink Href="@GmailLinks.Message(message.MessageId, removed is not null && IsDelete(removed))" Target="_blank">Open in Gmail</MudLink>
+                            @if (removed is not null)
+                            {
+                                <UndoControl Record="removed" PreviousUndo="@PreviousUndo(removed)" />
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </MudSimpleTable>
+        @if (_foundMore)
+        {
+            <MudText Typo="Typo.caption" Class="d-block mt-2" data-testid="search-capped">Showing the newest @SearchLimit matches; add more words to find older ones.</MudText>
+        }
+    }
+}
+else if (_items is null)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+else if (_items.Count == 0)
+{
+    <MudAlert Severity="Severity.Info" data-testid="archived-empty">
+        Nothing has been taken out of the inbox@(_includeDryRuns ? ", even in a dry run" : string.Empty)@(RetentionNote).
+    </MudAlert>
+}
+else
+{
+    @foreach (var day in _items.GroupBy(r => r.At.UtcDateTime.Date))
+    {
+        <MudText Typo="Typo.subtitle1" Tag="@("h2")" Class="mt-3 mb-1" data-testid="archived-day">@day.Key.ToString("dddd, MMMM d, yyyy", CultureInfo.InvariantCulture)</MudText>
+        <MudSimpleTable Dense="true" Outlined="true">
+            <tbody>
+                @foreach (var record in day)
+                {
+                    var (from, subject) = DecisionSummary.Headers(record.StateJson);
+                    var reasons = DecisionSummary.Reasons(record.AnswersJson);
+                    <tr @key="record.Id" data-testid="@($"archived-row-{record.Id}")">
+                        <td style="white-space: nowrap; width: 4rem">@record.At.UtcDateTime.ToString("HH:mm", CultureInfo.InvariantCulture)</td>
+                        <td>
+                            <div><b title="@from">@(DecisionSummary.SenderName(from) ?? "(sender not recorded)")</b> · @(subject ?? "(subject not recorded)")</div>
+                            <div class="mud-typography-caption">
+                                @if (record.Outcome != DecisionOutcome.Applied)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Info">@HeldBackChip(record)</MudChip>
+                                }
+                                @($"{Removal(record)} by {Rule(record)}")
+                                @(reasons.Count > 0 ? $" · {string.Join(" · ", reasons)}" : string.Empty)
+                            </div>
+                        </td>
+                        <td style="white-space: nowrap">
+                            <MudLink Href="@GmailLinks.Message(record.MessageId, record.Outcome == DecisionOutcome.Applied && IsDelete(record))" Target="_blank" data-testid="@($"archived-link-{record.Id}")">Open in Gmail</MudLink>
+                            <UndoControl Record="record" PreviousUndo="@PreviousUndo(record)" />
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </MudSimpleTable>
+    }
+    @if (_next is not null)
+    {
+        <MudButton Variant="Variant.Outlined" Class="mt-3" OnClick="MoreAsync" data-testid="archived-more">Load older</MudButton>
+    }
+}
+
+@code {
+    private const int PageSize = 50;
+
+    /// <summary>A search shows at most this many records, grouped by message.</summary>
+    private const int SearchLimit = 200;
+
+    private static readonly DecisionOutcome[] Done = [DecisionOutcome.Applied];
+
+    /// <summary>Also what a dry run, the kill switch or the hourly cap held back.</summary>
+    private static readonly DecisionOutcome[] DoneOrHeldBack = [DecisionOutcome.Applied, DecisionOutcome.DryRun, DecisionOutcome.KillSwitch, DecisionOutcome.CapReached];
+
+    /// <summary>Every verdict on a message; errors are retried and undo records repeat the verdict they undid.</summary>
+    private static readonly DecisionOutcome[] Verdicts = [.. DoneOrHeldBack, DecisionOutcome.NoChange];
+
+    private bool _includeDryRuns;
+    private List<DecisionRecord>? _items;
+    private long? _next;
+    private string? _text;
+    private string? _searched;
+    private List<FoundMessage>? _found;
+    private bool _foundMore;
+    private List<DecisionRecord> _undos = [];
+
+    private sealed record FoundMessage(string MessageId, IReadOnlyList<DecisionRecord> Records);
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private DecisionQuery ListQuery(long? before) => new()
+    {
+        Removed = true,
+        Outcomes = _includeDryRuns ? DoneOrHeldBack : Done,
+        Before = before,
+        Limit = PageSize,
+    };
+
+    private async Task LoadAsync()
+    {
+        var page = await Log.QueryAsync(ListQuery(null));
+        _items = [.. page.Items];
+        _next = page.Next;
+        await LoadUndosAsync(_items);
+    }
+
+    private async Task MoreAsync()
+    {
+        var page = await Log.QueryAsync(ListQuery(_next));
+        _items!.AddRange(page.Items);
+        _next = page.Next;
+        await LoadUndosAsync(_items);
+    }
+
+    private async Task ToggleDryRunsAsync(ChangeEventArgs e)
+    {
+        _includeDryRuns = e.Value is true || (e.Value is string s && bool.TryParse(s, out var on) && on);
+        await LoadAsync();
+    }
+
+    private async Task SearchAsync()
+    {
+        var text = _text?.Trim();
+        if (string.IsNullOrEmpty(text))
+        {
+            await ClearAsync();
+            return;
+        }
+
+        var page = await Log.QueryAsync(new DecisionQuery { Text = text, Outcomes = Verdicts, Limit = SearchLimit });
+        _searched = text;
+        _found = [.. page.Items.GroupBy(r => r.MessageId).Select(g => new FoundMessage(g.Key, [.. g]))];
+        _foundMore = page.Next is not null;
+        await LoadUndosAsync(page.Items);
+    }
+
+    private async Task ClearAsync()
+    {
+        (_text, _searched, _found, _foundMore) = (null, null, null, false);
+        await LoadAsync();
+    }
+
+    /// <summary>The undo records for <paramref name="records"/>' messages, so each row knows whether it was put back.</summary>
+    private async Task LoadUndosAsync(IReadOnlyCollection<DecisionRecord> records)
+    {
+        var ids = records.Where(r => r.Outcome == DecisionOutcome.Applied).Select(r => r.MessageId).Distinct().ToList();
+        _undos = ids.Count == 0
+            ? []
+            : [.. (await Log.QueryAsync(new DecisionQuery { MessageIds = ids, Outcome = DecisionOutcome.Undone, Limit = UndoLimit })).Items];
+    }
+
+    /// <summary>The most a query returns; there are far fewer undo records than that.</summary>
+    private const int UndoLimit = 500;
+
+    private DecisionRecord? PreviousUndo(DecisionRecord record)
+        => _undos.FirstOrDefault(u => u.MessageId == record.MessageId && u.RuleSetKey == record.RuleSetKey && u.Id > record.Id);
+
+    private string RetentionNote => Options.Value.Audit.RetentionDays > 0
+        ? $" in the last {Options.Value.Audit.RetentionDays} days (older records are cleared)"
+        : string.Empty;
+
+    private static bool IsDelete(DecisionRecord record) => record.Actions.Contains("delete");
+
+    /// <summary>What the record did, or would have done: "Archived", "Moved to Trash", or null for neither.</summary>
+    private static string? Removal(DecisionRecord record)
+        => IsDelete(record) ? "Moved to Trash" : record.Actions.Contains("archive") ? "Archived" : null;
+
+    private static string HeldBackChip(DecisionRecord record) => record.Outcome switch
+    {
+        DecisionOutcome.KillSwitch => "Kill switch",
+        DecisionOutcome.CapReached => "Hourly cap",
+        _ => "Dry run",
+    };
+
+    private static string HeldBack(DecisionRecord record) => record.Outcome switch
+    {
+        DecisionOutcome.KillSwitch => $"the kill switch stopped it being {Verb(record)}",
+        DecisionOutcome.CapReached => $"the hourly cap stopped it being {Verb(record)}",
+        _ => $"a dry run would have {Verb(record)} it",
+    };
+
+    private static string Verb(DecisionRecord record) => IsDelete(record) ? "moved to Trash" : "archived";
+
+    /// <summary>The matched rules and the rule set: "Archive confident promos in promo-cleanup@v1".</summary>
+    private static string Rule(DecisionRecord record)
+        => record.Decisions.Count == 0 ? record.RuleSetKey : $"{string.Join(", ", record.Decisions)} in {record.RuleSetKey}";
+
+    private static string LeftInInbox(IReadOnlyList<DecisionRecord> records)
+    {
+        var matched = records.SelectMany(r => r.Decisions).Distinct(StringComparer.Ordinal).ToList();
+        return matched.Count == 0 ? "Left in inbox: no rule matched" : $"Left in inbox: matched {string.Join(", ", matched)}";
+    }
+
+    /// <summary>The sender and subject from whichever of the message's records has them.</summary>
+    private static (string? From, string? Subject) Headers(IReadOnlyList<DecisionRecord> records)
+    {
+        string? from = null, subject = null;
+        foreach (var record in records)
+        {
+            var (f, s) = DecisionSummary.Headers(record.StateJson);
+            from ??= f;
+            subject ??= s;
+        }
+
+        return (from, subject);
+    }
+
+    private static string Stamp(DateTimeOffset at) => at.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+}

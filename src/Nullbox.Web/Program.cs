@@ -5,6 +5,7 @@ using Nullbox.Data;
 using Nullbox.Jev;
 using Nullbox.Web;
 using Nullbox.Web.Auth;
+using Nullbox.Web.Backlog;
 using Nullbox.Web.Backup;
 using Nullbox.Web.Bulk;
 using Nullbox.Web.Cleanup;
@@ -42,6 +43,7 @@ builder.Services.AddNullboxData(NullboxHosting.ResolveDataDirectory(builder.Conf
 builder.Services.AddNullboxInbox();
 builder.Services.AddNullboxBulk();
 builder.Services.AddNullboxCleanup();
+builder.Services.AddNullboxBacklog();
 builder.Services.AddNullboxJev(builder.Configuration, NullboxHosting.ResolveDataDirectory(builder.Configuration));
 builder.Services.AddNullboxUi();
 

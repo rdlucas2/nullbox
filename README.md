@@ -77,8 +77,8 @@ The app exposes `GET /healthz` (returns `Healthy`, no login needed) and `GET /ap
 ## Web UI
 
 Sign in at `/login` with `ADMIN_PASSWORD`; every UI page redirects there until you do. The shell is Blazor
-(interactive server) with MudBlazor: a side nav for Dashboard, Rule sets, Saved rules, Test, Audit, Cleanup, Jobs and
-Settings, a light/dark toggle (follows the system setting until you switch it) and a sign-out button.
+(interactive server) with MudBlazor: a side nav for Dashboard, Rule sets, Saved rules, Test, Archived, Audit, Cleanup,
+Jobs and Settings, a light/dark toggle (follows the system setting until you switch it) and a sign-out button.
 
 The dashboard at `/` shows the Gmail token state (scopes, access-token expiry, and a link to `/settings/gmail`
 when it needs reauthorizing), the last inbox poll and scheduler heartbeat, Hangfire queue depth, and today's Jev
@@ -90,15 +90,24 @@ real messages in dry run and shows each verdict ([docs/rules.md](docs/rules.md#t
 
 The ops pages ask before anything that changes Gmail or deletes data:
 
+- **Archived (`/archived`):** what the inbox rules took out of the inbox, newest first and grouped by day (UTC): sender,
+  subject, the rule that did it and Jev's answers in short (`category: promo 1.00 · from_a_person: 0.02`), an **Open in
+  Gmail** link and Undo on each row. **Include dry runs** adds what trial rule sets would have archived. Mail held back
+  as protected only gets a label, so it isn't listed. The search box looks for a sender or subject across every message
+  nullbox has seen, archived or not, and says whether each was archived (and by what), left in the inbox, or only
+  archived in a dry run; no match means the mail never reached the inbox (check Spam and Gmail filters). It covers
+  the audit retention window and rule sets whose state sends `from` and `subject`; cleanup and bulk jobs keep only
+  counts, so they aren't listed.
 - **Audit (`/audit`):** the decision log with the same filters as `GET /pipeline/decisions`, and a detail panel with
   Jev's answers, the state sent and the actions. A decision applied in live mode can be undone: the message goes back
   in the inbox (out of Trash for a delete), gets UNREAD back and loses the star and labels the decision added. Steps
   the message's labels at the time show would change nothing are left out. Each undo is logged as an `undone` record
   with the steps taken, so it shows in the log and the same decision can't be undone twice. `?messageId=` and
   `?ruleSet=` start it filtered.
-- **Cleanup (`/cleanup`):** edit the `{data}/cleanup/*.json` files in a form or as JSON, dry-run one with a top-senders
-  sample, and apply it only after a finished dry run of that file. The Gmail filters section dry-runs and applies the
-  filter sync.
+- **Cleanup (`/cleanup`):** **Run rules on existing mail** puts mail that was already in the mailbox through the rule
+  sets ([below](#run-rules-on-existing-mail)). Below it, edit the `{data}/cleanup/*.json` files in a form or as JSON,
+  dry-run one with a top-senders sample, and apply it only after a finished dry run of that file. The Gmail filters
+  section dry-runs and applies the filter sync.
 - **Jobs (`/jobs`):** the kill switch (pausing is immediate, resuming asks), pausing the inbox poll, its cron schedule,
   and each recurring job's last and next run with Run now. It still links to the Hangfire dashboard.
 - **Settings (`/settings`):** each Gmail token's state with upload and disconnect, and the delete lock, permanent
@@ -207,6 +216,28 @@ The sample (optional) defaults to the newest verdict per message of the draft's 
 Jev the same thing as the recorded version (same model, state fields and questions), the stored answers are reused
 and Jev is not called. Otherwise Jev is asked again with the stored inputs; a message whose record lacks a field the
 draft needs is skipped, and a stored body is only the first `StoredBodyChars` characters.
+
+## Run rules on existing mail
+
+New mail goes through the rule sets as it arrives; the panel at the top of `/cleanup` does the same for mail that was
+already there. **Check** a Gmail search (default `in:inbox`): it says how many messages match, which active rule sets
+are live (they will change mail) and which are on dry run (they only record), and how many Jev calls are left (a rule
+set skips messages its current version has already judged). **Start** asks first, then a Hangfire job takes the
+matches oldest first, `Nullbox:Backlog:BatchSize` (25) at a time, through the same pipeline as new mail, so saved
+rules, rule switches, protected mail, the delete lock, review labels, the audit log, Undo and the Archived page all
+apply.
+
+It never lets the hourly cap be met, and leaves new mail its share: a run only works while the last hour's changes
+are under `MaxMessagesPerHour` less `Nullbox:Backlog:ReservePercent` (50%) of it, so with the default cap of 100 a
+run makes at most 50 changes an hour and live rules keep the rest. Otherwise it waits
+`Nullbox:Backlog:WaitMinutes` (5) and looks again. The run, the kill switch and the cap are checked before every
+message, so turning on the kill switch or cancelling stops it at once. While the kill switch is on it pauses; a
+used-up Jev budget or a credential to fix makes it wait. A message Gmail no longer has is recorded as poison, and
+other failures are counted and skipped (running again retries them). One run at a time, at most
+`Nullbox:Backlog:MaxMessages` (5000) messages; progress is kept in `backlog_runs` in `{data}/nullbox.db`, and a run
+left going when the app stops carries on when it starts again. To preview, run it with the rule set on dry run, look
+at `/archived` with **Include dry runs**, then switch the rule set to live and run again: switching saves a new
+version, so the messages are judged again.
 
 ## Cleanup rules
 

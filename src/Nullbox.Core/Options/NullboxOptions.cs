@@ -22,6 +22,8 @@ public sealed class NullboxOptions
     public AuditSettings Audit { get; set; } = new();
 
     public TesterSettings Tester { get; set; } = new();
+
+    public BacklogSettings Backlog { get; set; } = new();
 }
 
 public enum HangfireStorageKind
@@ -103,6 +105,25 @@ public sealed class TesterSettings
 {
     /// <summary>Most messages one test run may take (Jev calls per run are at most twice this).</summary>
     public int MaxMessages { get; set; } = 25;
+}
+
+/// <summary>Pacing for runs of the rule sets over existing mail (the Cleanup page's "Run rules on existing mail").</summary>
+public sealed class BacklogSettings
+{
+    /// <summary>Most messages one step handles before it hands over to the next.</summary>
+    public int BatchSize { get; set; } = 25;
+
+    /// <summary>How long a run waits before looking again when the hourly cap or the kill switch holds it up.</summary>
+    public int WaitMinutes { get; set; } = 5;
+
+    /// <summary>Most messages one run may take; a search matching more is refused.</summary>
+    public int MaxMessages { get; set; } = 5000;
+
+    /// <summary>
+    /// Share of <see cref="PipelineSettings.MaxMessagesPerHour"/>, in percent, kept for new mail: a run only works while
+    /// the last hour's changes are below the rest, so live rules keep acting on mail that arrives meanwhile.
+    /// </summary>
+    public int ReservePercent { get; set; } = 50;
 }
 
 /// <summary>Brute-force guard on <c>POST /login</c>: attempts allowed per client address in each window.</summary>
